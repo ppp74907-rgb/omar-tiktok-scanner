@@ -3,22 +3,23 @@ import re
 import html
 import logging
 import httpx
-from telegram import Update
-from telegram.constants import ParseMode
-from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import JSONResponse
 
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO
-)
+logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("omar-tiktok-scanner")
 
-TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
+BASE_URL = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
+BOT_API = f"https://api.telegram.org/bot{TOKEN}"
 TIKWM_URL = "https://www.tikwm.com/api/user/info"
+
+app = FastAPI(title="OMAR TIKTOK SCANNER")
 
 def clean_username(value: str) -> str:
     value = value.strip()
-    value = re.sub(r"^https?://(www\.)?tiktok\.com/@", "", value, flags=re.I)
+    value = re.sub(r"^https?://(www\\.)?tiktok\\.com/@", "", value, flags=re.I)
     value = value.split("?")[0].strip().strip("/")
     if value.startswith("@"):
         value = value[1:]
@@ -28,6 +29,23 @@ def clean_username(value: str) -> str:
 
 def safe(value):
     return html.escape(str(value if value not in (None, "") else "غير متاح"))
+
+async def telegram(method: str, data: dict):
+    async with httpx.AsyncClient(timeout=25) as client:
+        response = await client.post(f"{BOT_API}/{method}", json=data)
+        response.raise_for_status()
+        result = response.json()
+        if not result.get("ok"):
+            raise RuntimeError(result.get("description", "Telegram API error"))
+        return result.get("result")
+
+async def send_message(chat_id: int, text: str):
+    await telegram("sendMessage", {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True
+    })
 
 async def fetch_profile(username: str):
     async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
@@ -44,27 +62,49 @@ async def fetch_profile(username: str):
         raise RuntimeError("لم تتوفر بيانات عامة لهذا الحساب.")
     return user, stats
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "مرحباً بك في OMAR TIKTOK SCANNER 🔎\n\n"
-        "أرسل اسم مستخدم تيك توك مثل:\n"
-        "@username\n\n"
-        "سأعرض البيانات العامة المتاحة فقط. لا يمكن للبوت كشف الموقع المباشر "
-        "أو رقم الهاتف أو البيانات الخاصة."
-    )
+@app.on_event("startup")
+async def register_webhook():
+    await telegram("setWebhook", {
+        "url": f"{BASE_URL}/telegram",
+        "secret_token": WEBHOOK_SECRET,
+        "allowed_updates": ["message"]
+    })
+    log.info("Webhook registered")
 
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await start(update, context)
+@app.get("/")
+async def home():
+    return {"status": "ok", "bot": "OMAR TIKTOK SCANNER"}
 
-async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    raw = update.message.text or ""
+@app.post("/telegram")
+async def webhook(request: Request):
+    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    update = await request.json()
+    message = update.get("message") or {}
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id")
+    text = (message.get("text") or "").strip()
+
+    if not chat_id or not text:
+        return JSONResponse({"ok": True})
+
+    if text.startswith("/start") or text.startswith("/help"):
+        await send_message(chat_id,
+            "مرحباً بك في <b>OMAR TIKTOK SCANNER</b> 🔎\\n\\n"
+            "أرسل اسم مستخدم تيك توك مثل <code>@username</code> "
+            "للحصول على البيانات العامة المتاحة.\\n\\n"
+            "لا يستطيع البوت كشف الموقع المباشر أو رقم الهاتف أو البيانات الخاصة."
+        )
+        return {"ok": True}
+
     try:
-        username = clean_username(raw)
+        username = clean_username(text)
     except ValueError as exc:
-        await update.message.reply_text(str(exc))
-        return
+        await send_message(chat_id, safe(exc))
+        return {"ok": True}
 
-    status = await update.message.reply_text("⏳ جارٍ البحث عن المعلومات العامة...")
+    await send_message(chat_id, "⏳ جارٍ البحث عن المعلومات العامة...")
     try:
         user, stats = await fetch_profile(username)
         nickname = user.get("nickname") or user.get("unique_id") or username
@@ -78,38 +118,24 @@ async def analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
         likes = stats.get("heart_count", stats.get("total_favorited", "غير متاح"))
         videos = stats.get("video_count", "غير متاح")
 
-        text = (
-            "📊 <b>تقرير حساب تيك توك</b>\n\n"
-            f"👤 الاسم: <b>{safe(nickname)}</b>\n"
-            f"🆔 اليوزر: <code>@{safe(unique_id)}</code>\n"
-            f"📝 النبذة: {safe(signature)}\n"
-            f"✔️ موثق: {verified}\n"
-            f"🔒 حساب خاص: {private}\n\n"
-            "📈 <b>الإحصائيات العامة</b>\n"
-            f"👥 المتابعون: <b>{safe(followers)}</b>\n"
-            f"➡️ يتابع: <b>{safe(following)}</b>\n"
-            f"❤️ الإعجابات: <b>{safe(likes)}</b>\n"
-            f"🎬 الفيديوهات: <b>{safe(videos)}</b>\n\n"
-            f"🔗 <a href=\"https://www.tiktok.com/@{html.escape(unique_id, quote=True)}\">فتح الحساب على تيك توك</a>\n\n"
-            "ℹ️ البيانات من مصدر خارجي وقد تكون غير مكتملة أو متأخرة. "
-            "لا يكشف هذا التقرير الموقع الجغرافي الدقيق أو المعلومات الخاصة."
+        report = (
+            "📊 <b>تقرير حساب تيك توك</b>\\n\\n"
+            f"👤 الاسم: <b>{safe(nickname)}</b>\\n"
+            f"🆔 اليوزر: <code>@{safe(unique_id)}</code>\\n"
+            f"📝 النبذة: {safe(signature)}\\n"
+            f"✔️ موثق: {verified}\\n"
+            f"🔒 حساب خاص: {private}\\n\\n"
+            "📈 <b>الإحصائيات العامة</b>\\n"
+            f"👥 المتابعون: <b>{safe(followers)}</b>\\n"
+            f"➡️ يتابع: <b>{safe(following)}</b>\\n"
+            f"❤️ الإعجابات: <b>{safe(likes)}</b>\\n"
+            f"🎬 الفيديوهات: <b>{safe(videos)}</b>\\n\\n"
+            f"🔗 <a href=\\"https://www.tiktok.com/@{html.escape(unique_id, quote=True)}\\">فتح الحساب على تيك توك</a>\\n\\n"
+            "ℹ️ البيانات عامة وقد تكون غير مكتملة أو متأخرة. لا يكشف التقرير الموقع الجغرافي الدقيق أو المعلومات الخاصة."
         )
-        await status.edit_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
-    except httpx.HTTPError:
-        await status.edit_text("تعذر الاتصال بمصدر البيانات حالياً. حاول مرة أخرى لاحقاً.")
+        await send_message(chat_id, report)
     except Exception as exc:
         log.warning("Profile lookup failed: %s", exc)
-        await status.edit_text("لم أتمكن من جلب بيانات هذا الحساب. تأكد من اليوزر أو حاول لاحقاً.")
+        await send_message(chat_id, "لم أتمكن من جلب بيانات هذا الحساب حالياً. تأكد من اليوزر أو حاول لاحقاً.")
 
-def main():
-    if not TOKEN:
-        raise RuntimeError("Set TELEGRAM_BOT_TOKEN in the hosting service environment.")
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, analyze))
-    log.info("Bot is starting...")
-    app.run_polling(drop_pending_updates=True)
-
-if __name__ == "__main__":
-    main()
+    return {"ok": True}
