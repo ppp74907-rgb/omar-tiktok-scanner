@@ -118,24 +118,24 @@ async def webhook(request: Request):
         likes = stats.get("heart_count", stats.get("total_favorited", "غير متاح"))
         videos = stats.get("video_count", "غير متاح")
 
+        
+        location = user.get("region") or user.get("country") or "غير متاح"
+
         report = (
-            "📊 <b>تقرير حساب تيك توك</b>\\n\\n"
-            f"👤 الاسم: <b>{safe(nickname)}</b>\\n"
-            f"🆔 اليوزر: <code>@{safe(unique_id)}</code>\\n"
-            f"📝 النبذة: {safe(signature)}\\n"
-            f"✔️ موثق: {verified}\\n"
-            f"🔒 حساب خاص: {private}\\n\\n"
-            "📈 <b>الإحصائيات العامة</b>\\n"
-            f"👥 المتابعون: <b>{safe(followers)}</b>\\n"
-            f"➡️ يتابع: <b>{safe(following)}</b>\\n"
-            f"❤️ الإعجابات: <b>{safe(likes)}</b>\\n"
-            f"🎬 الفيديوهات: <b>{safe(videos)}</b>\\n\\n"
-            f"🔗 <a href=\\"https://www.tiktok.com/@{html.escape(unique_id, quote=True)}\\">فتح الحساب على تيك توك</a>\\n\\n"
-            "ℹ️ البيانات عامة وقد تكون غير مكتملة أو متأخرة. لا يكشف التقرير الموقع الجغرافي الدقيق أو المعلومات الخاصة."
+            "📊 <b>تقرير حساب تيك توك</b>\n\n"
+            f"👤 الاسم: <b>{safe(nickname)}</b>\n"
+            f"🆔 اليوزر: <code>@{safe(unique_id)}</code>\n"
+            f"📝 النبذة: {safe(signature)}\n"
+            f"📍 الموقع: <b>{safe(location)}</b>\n"
+            f"✔️ موثق: {verified}\n"
+            f"🔒 حساب خاص: {private}\n\n"
+            "📈 <b>الإحصائيات العامة</b>\n"
+            f"👥 المتابعون: <b>{safe(followers)}</b>\n"
+            f"➡️ يتابع: <b>{safe(following)}</b>\n"
+            f"❤️ الإعجابات: <b>{safe(likes)}</b>\n"
+            f"🎬 الفيديوهات: <b>{safe(videos)}</b>\n\n"
+            f'🔗 <a href="https://www.tiktok.com/@{html.escape(unique_id, quote=True)}">فتح الحساب على تيك توك</a>\n\n'
+            "ℹ️ الموقع قد لا يكون متاحاً أو مؤكداً، والبيانات عامة وقد تكون غير مكتملة."
         )
         await send_message(chat_id, report)
-    except Exception as exc:
-        log.warning("Profile lookup failed: %s", exc)
-        await send_message(chat_id, "لم أتمكن من جلب بيانات هذا الحساب حالياً. تأكد من اليوزر أو حاول لاحقاً.")
-
-    return {"ok": True}
+    
